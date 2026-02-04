@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>情侶合體閃躲</title>
+  <style>
+    html,body{margin:0;height:100%;background:#0b0d12;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans TC",sans-serif;overflow:hidden}
+    canvas{display:block;width:100vw;height:100vh}
+
+    #ui{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;pointer-events:none}
+    .pill{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);padding:8px 12px;border-radius:999px;font-size:14px}
+    #hint{position:fixed;bottom:10px;left:10px;right:10px;text-align:center;opacity:.85;font-size:13px;pointer-events:none}
+
+    #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.58);backdrop-filter:blur(6px)}
+    #card{width:min(560px,92vw);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:18px 16px;box-shadow:0 10px 40px rgba(0,0,0,.35);text-align:center}
+    #card h1{margin:6px 0 10px;font-size:22px}
+    #card p{margin:8px 0;line-height:1.55;opacity:.92}
+    #btn{margin-top:12px;display:inline-block;background:#fff;color:#000;border:none;border-radius:14px;padding:12px 16px;font-weight:800;font-size:16px;cursor:pointer}
+    #small{margin-top:10px;font-size:12px;opacity:.75}
+    .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+    .kbd{display:inline-block;padding:2px 8px;border:1px solid rgba(255,255,255,.25);border-bottom-width:3px;border-radius:8px;background:rgba(255,255,255,.06);font-weight:700}
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div class="pill" id="score">分數：0</div>
+    <div class="pill" id="best">最佳：0</div>
+  </div>
+  <div id="hint">手機：左右半邊滑動｜電腦：A/D 控左、←/→ 控右</div>
+
+  <div id="overlay">
+    <div id="card">
+      <h1 id="title">情侶合體閃躲</h1>
+
+      <p><b>手機（兩個人一支手機）</b><br>
+        左半邊滑動 → 控制藍色<br>
+        右半邊滑動 → 控制粉色
+      </p>
+
+      <p><b>電腦（雙人鍵盤）</b></p>
+      <div class="row">
+        <span>藍色：</span><span class="kbd">A</span><span class="kbd">D</span>
+        <span style="width:14px"></span>
+        <span>粉色：</span><span class="kbd">←</span><span class="kbd">→</span>
+      </div>
+
+      <p>💥 任何一個撞到障礙就結束<br>❤️ 撐越久分數越高，後面會越來越難</p>
+
+      <button id="btn">開始遊戲</button>
+      <div id="small">小提示：兩個人一起玩會一直互相怪對方 🤣</div>
+    </div>
+  </div>
+
+  <canvas id="c"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const btn = document.getElementById('btn');
+  const titleEl = document.getElementById('title');
+
+  // Best score
+  const BEST_KEY = 'couple_dodge_best_v2';
+  let best = Number(localStorage.getItem(BEST_KEY) || 0);
+  bestEl.textContent = '最佳：' + best;
+
+  // Resize (avoid blur on mobile)
+  function resize() {
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width = Math.floor(innerWidth * dpr);
+    canvas.height = Math.floor(innerHeight * dpr);
+    canvas.style.width = innerWidth + 'px';
+    canvas.style.height = innerHeight + 'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  addEventListener('resize', resize, {passive:true});
+  resize();
+
+  // Game state
+  let running = false;
+  let t0 = 0;
+  let score = 0;
+  let spawnTimer = 0;
+
+  const playerL = { x: 0, y: 0, r: 18 };
+  const playerR = { x: 0, y: 0, r: 18 };
+  const obstacles = [];
+
+  // Difficulty parameters (will ramp up)
+  let baseSpawnInterval = 0.78; // seconds
+  let spawnInterval = baseSpawnInterval;
+  let fallSpeed = 260;         // px/s
+
+  function reset() {
+    obstacles.length = 0;
+    score = 0;
+    spawnTimer = 0;
+
+    baseSpawnInterval = 0.78;
+    spawnInterval = baseSpawnInterval;
+    fallSpeed = 260;
+
+    const mid = innerWidth / 2;
+    const y = innerHeight * 0.82;
+
+    const r = Math.max(14, Math.min(22, innerWidth * 0.045));
+    playerL.r = r;
+    playerR.r = r;
+
+    playerL.x = mid - innerWidth * 0.18;
+    playerR.x = mid + innerWidth * 0.18;
+    playerL.y = y;
+    playerR.y = y;
+  }
+
+  function start() {
+    reset();
+    running = true;
+    overlay.style.display = 'none';
+    btn.textContent = '開始遊戲';
+    titleEl.textContent = '情侶合體閃躲';
+    t0 = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function gameOver() {
+    running = false;
+    const finalScore = Math.floor(score);
+    best = Math.max(best, finalScore);
+    localStorage.setItem(BEST_KEY, String(best));
+    bestEl.textContent = '最佳：' + best;
+
+    titleEl.textContent = '結束啦！分數：' + finalScore;
+    btn.textContent = '再來一局';
+    overlay.style.display = 'flex';
+  }
+
+  // Spawn obstacles
+  function spawn() {
+    const half = Math.random() < 0.5 ? 'L' : 'R';
+    const w = Math.max(26, Math.min(54, innerWidth * 0.11));
+    const h = w * (0.75 + Math.random() * 0.75);
+    const xMin = half === 'L' ? 16 : innerWidth/2 + 16;
+    const xMax = half === 'L' ? innerWidth/2 - 16 - w : innerWidth - 16 - w;
+    const x = xMin + Math.random() * (xMax - xMin);
+    obstacles.push({ x, y: -h-30, w, h, half });
+  }
+
+  // Collision: circle vs rect
+  function hitCircleRect(c, r) {
+    const cx = c.x, cy = c.y;
+    const rx = r.x, ry = r.y, rw = r.w, rh = r.h;
+    const px = Math.max(rx, Math.min(cx, rx + rw));
+    const py = Math.max(ry, Math.min(cy, ry + rh));
+    const dx = cx - px, dy = cy - py;
+    return (dx*dx + dy*dy) <= c.r * c.r;
+  }
+
+  // Touch control (split screen)
+  let touches = new Map(); // id -> {half, lastX}
+  function halfFromX(x) { return x < innerWidth/2 ? 'L' : 'R'; }
+
+  function clampPlayers() {
+    const mid = innerWidth / 2;
+    playerL.x = Math.max(10 + playerL.r, Math.min(mid - 10 - playerL.r, playerL.x));
+    playerR.x = Math.max(mid + 10 + playerR.r, Math.min(innerWidth - 10 - playerR.r, playerR.x));
+  }
+
+  function onTouchStart(e) {
+    if (!running) return; // 教學畫面時不吃觸控
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      touches.set(t.identifier, { half: halfFromX(t.clientX), lastX: t.clientX });
+    }
+  }
+  function onTouchMove(e) {
+    if (!running) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const info = touches.get(t.identifier);
+      if (!info) continue;
+      const dx = t.clientX - info.lastX;
+      info.lastX = t.clientX;
+
+      const p = info.half === 'L' ? playerL : playerR;
+      p.x += dx * 1.15; // sensitivity
+      clampPlayers();
+    }
+  }
+  function onTouchEnd(e) {
+    e.preventDefault();
+    for (const t of e.changedTouches) touches.delete(t.identifier);
+  }
+
+  canvas.addEventListener('touchstart', onTouchStart, {passive:false});
+  canvas.addEventListener('touchmove', onTouchMove, {passive:false});
+  canvas.addEventListener('touchend', onTouchEnd, {passive:false});
+  canvas.addEventListener('touchcancel', onTouchEnd, {passive:false});
+
+  // Keyboard support (desktop two-player)
+  document.addEventListener('keydown', (e) => {
+    if (!running) return;
+    const step = 22;
+
+    // Left player: A / D
+    if (e.key === 'a' || e.key === 'A') playerL.x -= step;
+    if (e.key === 'd' || e.key === 'D') playerL.x += step;
+
+    // Right player: Arrow keys
+    if (e.key === 'ArrowLeft') playerR.x -= step;
+    if (e.key === 'ArrowRight') playerR.x += step;
+
+    clampPlayers();
+  });
+
+  // Draw
+  function draw() {
+    // background
+    ctx.clearRect(0,0,innerWidth,innerHeight);
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(0,0,innerWidth,innerHeight);
+
+    // split line
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(innerWidth/2, 0);
+    ctx.lineTo(innerWidth/2, innerHeight);
+    ctx.stroke();
+
+    // obstacles
+    ctx.fillStyle = 'rgba(255,255,255,0.86)';
+    for (const o of obstacles) {
+      ctx.fillRect(o.x, o.y, o.w, o.h);
+    }
+
+    // players
+    ctx.fillStyle = 'rgba(120,200,255,0.95)';
+    ctx.beginPath(); ctx.arc(playerL.x, playerL.y, playerL.r, 0, Math.PI*2); ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,170,220,0.95)';
+    ctx.beginPath(); ctx.arc(playerR.x, playerR.y, playerR.r, 0, Math.PI*2); ctx.fill();
+
+    // subtle footer
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.font = '12px -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Noto Sans TC, sans-serif';
+    ctx.fillText('手機：左右半邊滑動｜電腦：A/D、←/→', 12, innerHeight - 14);
+  }
+
+  function loop(now) {
+    if (!running) return;
+
+    const dt = Math.min(0.033, (now - t0) / 1000);
+    t0 = now;
+
+    // score
+    score += dt * 10; // 10 points per sec
+    scoreEl.textContent = '分數：' + Math.floor(score);
+
+    // ===== Difficulty ramp (你要的：越後面越快越密) =====
+    // 分數越高，生成間隔越短、掉落速度越快
+    const s = score / 80; // 數字越小，變難越快（可調 60~120）
+    spawnInterval = Math.max(0.20, baseSpawnInterval - s * 0.10);
+    fallSpeed = Math.min(980, 260 + s * 55);
+
+    // spawn
+    spawnTimer += dt;
+    while (spawnTimer >= spawnInterval) {
+      spawnTimer -= spawnInterval;
+      spawn();
+      // 後面加一點「加倍生成」更刺激
+      if (score > 220 && Math.random() < 0.18) spawn();
+    }
+
+    // move obstacles
+    for (const o of obstacles) o.y += fallSpeed * dt;
+
+    // remove offscreen
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      if (obstacles[i].y > innerHeight + 90) obstacles.splice(i, 1);
+    }
+
+    // collision
+    for (const o of obstacles) {
+      if (hitCircleRect(playerL, o) || hitCircleRect(playerR, o)) {
+        gameOver();
+        break;
+      }
+    }
+
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // Button
+  btn.addEventListener('click', start);
+
+  // Prevent iOS page zoom/scroll while playing
+  document.addEventListener('gesturestart', (e) => e.preventDefault(), {passive:false});
+
+})();
+</script>
+</body>
+</html>
